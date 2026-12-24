@@ -103,7 +103,8 @@ class MainActivity : Activity() {
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return
         val t = intent?.getStringExtra("demo_transcript") ?: return
         val method = intent.getStringExtra("demo_method") ?: "android"
-        val res = Aligner.align(poems[poemIndex].lines, t)
+        var res = Aligner.align(poems[poemIndex].lines, t)
+        if (currentMethod == "vosk") res = VocabCheck.apply(res)
         showResult(res, t, intent.getLongExtra("demo_duration", 0L), method, false, poems[poemIndex].title)
         statusView.text = "Simulation (texte fourni par adb)."
         if (intent.getBooleanExtra("demo_scroll", false)) scroll.post { scroll.scrollTo(0, resultBox.bottom) }
@@ -327,7 +328,8 @@ class MainActivity : Activity() {
             return
         }
         countsView.setTextColor(ink)
-        val res = Aligner.align(poems[poemIndex].lines, t)
+        var res = Aligner.align(poems[poemIndex].lines, t)
+        if (currentMethod == "vosk") res = VocabCheck.apply(res)
         showResult(res, t, duration, currentMethod, currentBias, poems[poemIndex].title)
         if (t.isNotEmpty() || duration > 1500) {
             History.add(this, Attempt(System.currentTimeMillis(), poems[poemIndex].id, poems[poemIndex].title, currentMethod,
@@ -355,7 +357,7 @@ class MainActivity : Activity() {
             (if (res.notRecited > 0) "  — arrêt avant la fin : " + res.notRecited + " mots non récités, non comptés" else "") + "\n" +
             "Faux : " + res.wrong + "   ·   Oubliés : " + res.missing + "   ·   En trop : " + res.extra + "\n" +
             "Durée : " + formatDuration(durationMs)
-        legendView.text = "En rouge : mot faux (souligné), oublié (barré) ou en trop (entre crochets). En gris : pas encore récité."
+        legendView.text = "En rouge : mot faux (souligné), oublié (barré) ou en trop (entre crochets). En gris : pas encore récité, ou mot absent du vocabulaire du modèle (non vérifiable)."
         transcriptView.text = SpannableStringBuilder().apply {
             fun label(x: String) {
                 val s0 = length; append(x); setSpan(StyleSpan(Typeface.ITALIC), s0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -400,7 +402,7 @@ class MainActivity : Activity() {
                         sb.setSpan(ForegroundColorSpan(red), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         sb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
-                    WordState.PENDING, WordState.NOT_RECITED -> sb.setSpan(ForegroundColorSpan(pending), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    WordState.PENDING, WordState.NOT_RECITED, WordState.UNCHECKED -> sb.setSpan(ForegroundColorSpan(pending), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     WordState.CORRECT -> sb.setSpan(ForegroundColorSpan(ink), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 sb.append(w.after)
@@ -456,7 +458,8 @@ class MainActivity : Activity() {
         val idx = poems.indexOfFirst { it.id == a.poemId }
         if (idx >= 0 && idx != poemIndex) { poemIndex = idx; spinner.setSelection(idx); authorView.text = poems[idx].author }
         lastFree = null; lastLog = ""
-        val res = Aligner.align(poems[poemIndex].lines, a.transcript)
+        var res = Aligner.align(poems[poemIndex].lines, a.transcript)
+        if (a.method == "vosk") res = VocabCheck.apply(res)
         showResult(res, a.transcript, a.durationMs, a.method, a.biasing, a.poemTitle)
         statusView.text = "Essai rejoué depuis l’historique."
         scroll.post { scroll.smoothScrollTo(0, poemView.top) }

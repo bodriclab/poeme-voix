@@ -56,11 +56,46 @@ class VoskEngine(private val context: Context) {
         }
     }
 
-    /** Grammaire : la suite complète des mots du poème, plus [unk] pour laisser passer un mot hors poème. */
+    /** Mots absents du vocabulaire du modèle, repérés dans le journal de Vosk (« Ignoring word missing in vocabulary »). */
+    private val unknownWords = HashSet<String>(listOf("brûle-gueule", "indolents", "narguons"))
+
+    private fun known(w: String): Boolean = w.lowercase().replace('’', '\'') !in unknownWords
+
+    /**
+     * Grammaire : la suite complète des mots du poème, plus [unk] pour laisser passer un mot hors poème.
+     * Un mot à trait d'union absent du vocabulaire (« brûle-gueule ») est découpé en ses parties, que le
+     * modèle connaît ; sinon il ne peut jamais être reconnu et devient une fausse erreur.
+     */
     fun poemGrammar(lines: List<String>): String {
-        val words = TextNorm.splitWords(lines.joinToString(" ")).map { it.lowercase().replace('’', '\'') }
-        val phrase = words.joinToString(" ")
-        return JSONArray().put(phrase).put("[unk]").toString()
+        val words = ArrayList<String>()
+        for (raw in TextNorm.splitWords(lines.joinToString(" "))) {
+            val w = raw.lowercase().replace('’', '\'')
+            if ('-' in w && !known(w)) {
+                for (part in w.split('-')) if (part.isNotEmpty()) words.add(part)
+            } else words.add(w)
+        }
+        return JSONArray().put(words.joinToString(" ")).put("[unk]").toString()
+    }
+
+    /** Construit la grammaire une première fois pour relever les mots hors vocabulaire, puis la reconstruit. */
+    private fun grammarFor(m: Model, lines: List<String>): String {
+        var g = poemGrammar(lines)
+        repeat(2) {
+            val baos = java.io.ByteArrayOutputStream()
+            val old = System.err
+            try {
+                System.setErr(java.io.PrintStream(baos, true, "UTF-8"))
+                Recognizer(m, sampleRate.toFloat(), g).close()
+            } catch (_: Throwable) {
+            } finally {
+                System.setErr(old)
+            }
+            val found = Regex("missing in vocabulary: '([^']+)'").findAll(baos.toString("UTF-8")).map { it.groupValues[1] }.toList()
+            if (found.isEmpty()) return g
+            unknownWords.addAll(found)
+            g = poemGrammar(lines)
+        }
+        return g
     }
 
     @SuppressLint("MissingPermission")
@@ -97,8 +132,14 @@ class VoskEngine(private val context: Context) {
             try {
                 // copie pour réécoute éventuelle
                 savePcm(pcm)
-                guided = decode(m, pcm, poemGrammar(poemLines))
-                free = decode(m, pcm, null)
+                val g = decode(m, pcm, grammarFor(m, poemLines), alternatives = true)
+                val fr = decode(m, pcm, null)
+                free = fr.text
+                var toks = GuidedRepair.repair(g.segments)
+                toks = FreeCheck.apply(toks, fr.freeWords)
+                toks = GuidedRepair.dropUnsupportedInsertions(poemLines, toks)
+                guided = GuidedRepair.text(toks)
+                if (guided.isEmpty()) guided = g.text
             } catch (e: Throwable) {
                 main.post { listener.onStatus("Erreur Vosk : ${e.message}") }
             }
@@ -108,22 +149,67 @@ class VoskEngine(private val context: Context) {
         }
     }
 
-    private fun decode(m: Model, pcm: List<ShortArray>, grammar: String?): String {
+    private class Decoded(val text: String, val segments: List<List<GuidedRepair.Alt>>, val freeWords: List<FreeCheck.FreeWord>)
+
+    private fun words(text: String): List<String> = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+    private fun parse(json: String, alts: Boolean): Pair<String, List<GuidedRepair.Alt>> {
+        val o = JSONObject(json)
+        if (alts && o.has("alternatives")) {
+            val arr = o.getJSONArray("alternatives")
+            val list = ArrayList<GuidedRepair.Alt>()
+            for (k in 0 until arr.length()) {
+                val a = arr.getJSONObject(k)
+                val ws = words(a.optString("text"))
+                var starts: DoubleArray? = null
+                var ends: DoubleArray? = null
+                val res = a.optJSONArray("result")
+                if (res != null && res.length() == ws.size) {
+                    starts = DoubleArray(ws.size) { res.getJSONObject(it).optDouble("start", -1.0) }
+                    ends = DoubleArray(ws.size) { res.getJSONObject(it).optDouble("end", -1.0) }
+                }
+                list.add(GuidedRepair.Alt(a.optDouble("confidence", 0.0), ws, starts, ends))
+            }
+            return Pair(list.firstOrNull()?.words?.joinToString(" ") ?: "", list)
+        }
+        val t = o.optString("text").trim()
+        return Pair(t, listOf(GuidedRepair.Alt(0.0, words(t))))
+    }
+
+    private fun freeWordsOf(json: String): List<FreeCheck.FreeWord> {
+        val res = JSONObject(json).optJSONArray("result") ?: return emptyList()
+        val out = ArrayList<FreeCheck.FreeWord>()
+        for (k in 0 until res.length()) {
+            val w = res.getJSONObject(k)
+            out.add(FreeCheck.FreeWord(w.optString("word"), w.optDouble("conf", 0.0), w.optDouble("start", 0.0), w.optDouble("end", 0.0)))
+        }
+        return out
+    }
+
+    private fun decode(m: Model, pcm: List<ShortArray>, grammar: String?, alternatives: Boolean = false): Decoded {
         val rec = if (grammar != null) Recognizer(m, sampleRate.toFloat(), grammar) else Recognizer(m, sampleRate.toFloat())
         val parts = mutableListOf<String>()
+        val segs = ArrayList<List<GuidedRepair.Alt>>()
+        val fw = ArrayList<FreeCheck.FreeWord>()
         try {
+            if (alternatives) rec.setMaxAlternatives(GuidedRepair.MAX_ALTERNATIVES)
+            if (grammar == null) rec.setWords(true)
             for (buf in pcm) {
                 if (rec.acceptWaveForm(buf, buf.size)) {
-                    val t = JSONObject(rec.result).optString("text").trim()
-                    if (t.isNotEmpty()) parts.add(t)
+                    val js = rec.result
+                    val (t, a) = parse(js, alternatives)
+                    if (t.isNotEmpty()) { parts.add(t); segs.add(a) }
+                    if (grammar == null) fw.addAll(freeWordsOf(js))
                 }
             }
-            val last = JSONObject(rec.finalResult).optString("text").trim()
-            if (last.isNotEmpty()) parts.add(last)
+            val js = rec.finalResult
+            val (t, a) = parse(js, alternatives)
+            if (t.isNotEmpty()) { parts.add(t); segs.add(a) }
+            if (grammar == null) fw.addAll(freeWordsOf(js))
         } finally {
             rec.close()
         }
-        return parts.joinToString(" ").replace("[unk]", "motinconnu").trim()
+        return Decoded(parts.joinToString(" ").replace("[unk]", "motinconnu").trim(), segs, fw)
     }
 
     private fun savePcm(pcm: List<ShortArray>) {

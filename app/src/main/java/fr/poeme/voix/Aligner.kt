@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** État d'un mot du poème après comparaison. */
-enum class WordState { CORRECT, WRONG, MISSING, PENDING, NOT_RECITED }
+enum class WordState { CORRECT, WRONG, MISSING, PENDING, NOT_RECITED, UNCHECKED }
 
 /** Un mot du poème tel qu'affiché, avec sa ponctuation autour. */
 class PoemWord(val index: Int, val line: Int, val before: String, val core: String, val after: String) {
