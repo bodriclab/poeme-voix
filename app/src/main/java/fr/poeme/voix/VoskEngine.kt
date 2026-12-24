@@ -77,6 +77,25 @@ class VoskEngine(private val context: Context) {
         return JSONArray().put(words.joinToString(" ")).put("[unk]").toString()
     }
 
+    /**
+     * Grammaire « variantes » : le poème, plus une phrase pour chaque mot grammatical remplacé par un autre
+     * mot grammatical. Elle permet d'entendre une petite faute d'article, de déterminant ou de pronom que
+     * le mode guidé corrige de lui-même.
+     */
+    fun variantGrammar(lines: List<String>): String {
+        val words = org.json.JSONArray(poemGrammar(lines)).getString(0).split(" ").filter { it.isNotEmpty() }
+        val sents = LinkedHashSet<String>()
+        sents.add(words.joinToString(" "))
+        for ((i, w) in words.withIndex()) {
+            if (!FuncCheck.isFunc(w)) continue
+            for (f in FuncCheck.VARIANTS) if (f != w) sents.add((words.subList(0, i) + f + words.subList(i + 1, words.size)).joinToString(" "))
+        }
+        val arr = org.json.JSONArray()
+        for (x in sents) arr.put(x)
+        arr.put("[unk]")
+        return arr.toString()
+    }
+
     /** Construit la grammaire une première fois pour relever les mots hors vocabulaire, puis la reconstruit. */
     private fun grammarFor(m: Model, lines: List<String>): String {
         var g = poemGrammar(lines)
@@ -138,6 +157,12 @@ class VoskEngine(private val context: Context) {
                 var toks = GuidedRepair.repair(g.segments)
                 toks = FreeCheck.apply(toks, fr.freeWords)
                 toks = GuidedRepair.dropUnsupportedInsertions(poemLines, toks)
+                try {
+                    val vr = decode(m, pcm, variantGrammar(poemLines))
+                    toks = FuncCheck.apply(toks, vr.freeWords, fr.freeWords)
+                } catch (_: Throwable) {
+                    // le décodage variantes est un contrôle en plus : s'il échoue, on garde le résultat précédent
+                }
                 guided = GuidedRepair.text(toks)
                 if (guided.isEmpty()) guided = g.text
             } catch (e: Throwable) {
@@ -193,19 +218,19 @@ class VoskEngine(private val context: Context) {
         val fw = ArrayList<FreeCheck.FreeWord>()
         try {
             if (alternatives) rec.setMaxAlternatives(GuidedRepair.MAX_ALTERNATIVES)
-            if (grammar == null) rec.setWords(true)
+            rec.setWords(true)
             for (buf in pcm) {
                 if (rec.acceptWaveForm(buf, buf.size)) {
                     val js = rec.result
                     val (t, a) = parse(js, alternatives)
                     if (t.isNotEmpty()) { parts.add(t); segs.add(a) }
-                    if (grammar == null) fw.addAll(freeWordsOf(js))
+                    fw.addAll(freeWordsOf(js))
                 }
             }
             val js = rec.finalResult
             val (t, a) = parse(js, alternatives)
             if (t.isNotEmpty()) { parts.add(t); segs.add(a) }
-            if (grammar == null) fw.addAll(freeWordsOf(js))
+            fw.addAll(freeWordsOf(js))
         } finally {
             rec.close()
         }

@@ -64,6 +64,8 @@ class PipelineTest {
             val r0 = VocabCheck.apply(Aligner.align(lines, raw))
             toks = FreeCheck.apply(toks, freeWords(File(dir, name + "_free.json")), log)
             toks = GuidedRepair.dropUnsupportedInsertions(lines, toks, log)
+            val vf = File(dir, "s013/" + name.removePrefix("z_") + "_var.json")
+            if (vf.exists()) toks = FuncCheck.apply(toks, freeWords(vf), freeWords(File(dir, name + "_free.json")), log)
             val txt = GuidedRepair.text(toks)
             val r = VocabCheck.apply(Aligner.align(lines, txt))
             println("=== " + name + " [" + p.getString("title") + "]")
