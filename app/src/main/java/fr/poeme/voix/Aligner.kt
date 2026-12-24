@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** État d'un mot du poème après comparaison. */
-enum class WordState { CORRECT, WRONG, MISSING, PENDING }
+enum class WordState { CORRECT, WRONG, MISSING, PENDING, NOT_RECITED }
 
 /** Un mot du poème tel qu'affiché, avec sa ponctuation autour. */
 class PoemWord(val index: Int, val line: Int, val before: String, val core: String, val after: String) {
@@ -24,8 +24,11 @@ class AlignmentResult(
     val wrong: Int,
     val missing: Int,
     val extra: Int,
+    val notRecited: Int = 0,
 ) {
     val total: Int get() = words.size
+    /** Mots du poème jusqu'à l'arrêt (hors partie non récitée). */
+    val evaluated: Int get() = total - notRecited
 }
 
 object TextNorm {
@@ -311,7 +314,7 @@ object Aligner {
         return res
     }
 
-    fun align(lines: List<String>, transcript: String, partial: Boolean = false): AlignmentResult {
+    fun align(lines: List<String>, transcript: String, partial: Boolean = false, earlyStop: Boolean = true): AlignmentResult {
         val words = poemWords(lines)
         val pk = words.map { TextNorm.key(it.core) }
         val heard = TextNorm.splitWords(transcript)
@@ -471,8 +474,10 @@ object Aligner {
         }
         for (p in tailStart until n) {
             if (partial) words[p].state = WordState.PENDING
+            else if (earlyStop) words[p].state = WordState.NOT_RECITED
             else { words[p].state = WordState.MISSING; missing++ }
         }
-        return AlignmentResult(words, extraEnd, correct, wrong, missing, extra)
+        val notRecited = words.count { it.state == WordState.NOT_RECITED }
+        return AlignmentResult(words, extraEnd, correct, wrong, missing, extra, notRecited)
     }
 }

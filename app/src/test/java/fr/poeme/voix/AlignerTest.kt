@@ -87,7 +87,9 @@ class AlignerTest {
         val r = Aligner.align(djinns, t)
         println(show(djinns, t).take(120))
         assertEquals(15, r.correct); assertEquals(0, r.wrong); assertEquals(0, r.extra)
-        assertEquals(r.total - 15, r.missing)
+        assertEquals(0, r.missing); assertEquals(r.total - 15, r.notRecited); assertEquals(15, r.evaluated)
+        val r2 = Aligner.align(djinns, t, earlyStop = false)
+        assertEquals(r.total - 15, r2.missing)
     }
 
     @Test fun finFausse() {
@@ -148,6 +150,6 @@ class AlignerTest {
         assertEquals(WordState.WRONG, w.first { it.core == "dort" }.state)
         assertEquals(1, r.extra)
         // la suite du poème n'est pas encore récitée : elle reste en attente
-        assertEquals(WordState.MISSING, w.last().state)
+        assertEquals(WordState.NOT_RECITED, w.last().state)
     }
 }

@@ -15,3 +15,10 @@ ui.xml
 s_*.png
 screen_*.png
 tool/__pycache__/
+user-audio/
+testaudio/*.wav
+testaudio/*.mp3
+testaudio/*.pcm
+testaudio/.venv/
+testaudio/
+tool/

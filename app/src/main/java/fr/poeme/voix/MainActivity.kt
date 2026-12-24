@@ -278,7 +278,7 @@ class MainActivity : Activity() {
             val bias = if (currentBias) TextNorm.splitWords(poems[poemIndex].lines.joinToString(" ")).distinct() else null
             androidRec.start(bias)
         } else {
-            vosk.start(voskListener)
+            vosk.start(poems[poemIndex].lines, voskListener)
         }
     }
 
@@ -299,7 +299,7 @@ class MainActivity : Activity() {
         poemView.text = sb
     }
 
-    private fun onFinished(text: String) {
+    private fun onFinished(text: String, failure: String? = null, log: String = "", freeText: String? = null) {
         if (state == State.IDLE) return
         val duration = SystemClock.elapsedRealtime() - startedAt
         state = State.IDLE
@@ -310,6 +310,23 @@ class MainActivity : Activity() {
         spinner.isEnabled = true
         radioAndroid.isEnabled = true; radioVosk.isEnabled = true; biasCheck.isEnabled = true
         val t = text.trim()
+        lastFree = freeText
+        lastLog = log
+        if (t.isEmpty()) {
+            // rien reconnu : ne pas peindre le poème comme si rien n'avait été récité
+            showPlainPoem()
+            resultBox.visibility = View.VISIBLE
+            countsView.text = methodLabel(currentMethod, currentBias) + " · " + poems[poemIndex].title + "\n" +
+                (failure ?: "Aucun mot reconnu.")
+            countsView.setTextColor(red)
+            legendView.text = if (currentMethod == "android")
+                "La reconnaissance a échoué : le poème n'est pas noté. Le détail ci-dessous indique ce qui s'est passé."
+            else "Aucun mot n'a été reconnu : le poème n'est pas noté."
+            transcriptView.text = if (log.isBlank()) "" else "Détail :\n" + log
+            statusView.text = "Échec de la reconnaissance."
+            return
+        }
+        countsView.setTextColor(ink)
         val res = Aligner.align(poems[poemIndex].lines, t)
         showResult(res, t, duration, currentMethod, currentBias, poems[poemIndex].title)
         if (t.isNotEmpty() || duration > 1500) {
@@ -320,6 +337,9 @@ class MainActivity : Activity() {
         statusView.text = if (t.isEmpty()) "Aucun mot reconnu." else "Terminé."
     }
 
+    private var lastFree: String? = null
+    private var lastLog: String = ""
+
     private fun methodLabel(m: String, bias: Boolean) = (if (m == "vosk") "B — Vosk" else "A — Android") + (if (bias) " (mots suggérés)" else "")
 
     private fun showResult(res: AlignmentResult, transcript: String, durationMs: Long, method: String, bias: Boolean, poemTitle: String) {
@@ -327,16 +347,25 @@ class MainActivity : Activity() {
         renderWords(sb, res.words, res.extraEnd, partial = false)
         poemView.text = sb
         resultBox.visibility = View.VISIBLE
-        val pct = if (res.total > 0) (100.0 * res.correct / res.total).toInt() else 0
-        countsView.text = "${methodLabel(method, bias)} · ${poemTitle}\n" +
-            "Justes : ${res.correct} / ${res.total} ($pct %)\n" +
-            "Faux : ${res.wrong}   ·   Oubliés : ${res.missing}   ·   En trop : ${res.extra}\n" +
+        countsView.setTextColor(ink)
+        val denom = res.evaluated
+        val pct = if (denom > 0) (100.0 * res.correct / denom).toInt() else 0
+        countsView.text = methodLabel(method, bias) + " · " + poemTitle + "\n" +
+            "Justes : " + res.correct + " / " + denom + " (" + pct + " %)" +
+            (if (res.notRecited > 0) "  — arrêt avant la fin : " + res.notRecited + " mots non récités, non comptés" else "") + "\n" +
+            "Faux : " + res.wrong + "   ·   Oubliés : " + res.missing + "   ·   En trop : " + res.extra + "\n" +
             "Durée : " + formatDuration(durationMs)
-        legendView.text = "En rouge : mot faux (souligné), oublié (barré) ou en trop (entre crochets)."
+        legendView.text = "En rouge : mot faux (souligné), oublié (barré) ou en trop (entre crochets). En gris : pas encore récité."
         transcriptView.text = SpannableStringBuilder().apply {
-            val s = length; append("Texte reconnu : "); setSpan(StyleSpan(Typeface.ITALIC), s, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(secondary), s, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            append(if (transcript.isBlank()) "(rien)" else transcript)
+            fun label(x: String) {
+                val s0 = length; append(x); setSpan(StyleSpan(Typeface.ITALIC), s0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(secondary), s0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            label(if (method == "vosk") "Texte reconnu (guidé par le poème) : " else "Texte reconnu : ")
+            append(if (transcript.isBlank()) "(rien)" else transcript.replace("motinconnu", "[mot hors poème]"))
+            val free = lastFree
+            if (free != null) { append("\n"); label("Transcription libre Vosk : "); append(if (free.isBlank()) "(rien)" else free) }
+            if (lastLog.isNotBlank() && method == "android") { append("\n"); label("Détail Android :\n"); append(lastLog) }
         }
     }
 
@@ -371,7 +400,7 @@ class MainActivity : Activity() {
                         sb.setSpan(ForegroundColorSpan(red), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         sb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
-                    WordState.PENDING -> sb.setSpan(ForegroundColorSpan(pending), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    WordState.PENDING, WordState.NOT_RECITED -> sb.setSpan(ForegroundColorSpan(pending), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     WordState.CORRECT -> sb.setSpan(ForegroundColorSpan(ink), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 sb.append(w.after)
@@ -426,6 +455,7 @@ class MainActivity : Activity() {
         if (state != State.IDLE) return
         val idx = poems.indexOfFirst { it.id == a.poemId }
         if (idx >= 0 && idx != poemIndex) { poemIndex = idx; spinner.setSelection(idx); authorView.text = poems[idx].author }
+        lastFree = null; lastLog = ""
         val res = Aligner.align(poems[poemIndex].lines, a.transcript)
         showResult(res, a.transcript, a.durationMs, a.method, a.biasing, a.poemTitle)
         statusView.text = "Essai rejoué depuis l’historique."
@@ -437,13 +467,12 @@ class MainActivity : Activity() {
     private val androidListener = object : AndroidRecognizer.Listener {
         override fun onTranscript(text: String, partial: String) = onLive(text, partial)
         override fun onStatus(message: String) { if (state != State.IDLE) statusView.text = message }
-        override fun onStopped(text: String) = onFinished(text)
+        override fun onStopped(text: String, failure: String?, log: String) = onFinished(text, failure, log)
     }
 
     private val voskListener = object : VoskEngine.Listener {
-        override fun onTranscript(text: String, partial: String) = onLive(text, partial)
         override fun onStatus(message: String) { if (state != State.IDLE) statusView.text = message }
-        override fun onStopped(text: String) = onFinished(text)
+        override fun onStopped(guided: String, free: String) = onFinished(guided, null, "", free)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
